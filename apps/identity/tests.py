@@ -31,6 +31,19 @@ class TokenTests(TestCase):
         self.assertEqual(claims["iss"], "civil")
         self.assertEqual(claims["orgs"][0]["slug"], "acme")
 
+    def test_state_defaults_to_empty(self):
+        claims = verify_token(issue_sso_token(self.user, "vigil"), "vigil")
+        self.assertEqual(claims["state"], "")
+
+    def test_token_carries_state_and_unique_jti(self):
+        first = verify_token(issue_sso_token(self.user, "vigil", "s1"), "vigil")
+        second = verify_token(issue_sso_token(self.user, "vigil", "s1"), "vigil")
+        self.assertEqual(first["state"], "s1")
+        self.assertEqual(second["state"], "s1")
+        self.assertTrue(first["jti"])
+        self.assertTrue(second["jti"])
+        self.assertNotEqual(first["jti"], second["jti"])
+
     def test_wrong_audience_rejected(self):
         token = issue_sso_token(self.user, "vigil")
         with self.assertRaises(pyjwt.InvalidAudienceError):
@@ -71,7 +84,26 @@ class SsoAuthorizeTests(TestCase):
         self.assertEqual(q["state"], ["abc123"])
         claims = verify_token(q["token"][0], "vigil")
         self.assertEqual(claims["sub"], str(self.user.id))
+        self.assertEqual(claims["state"], "abc123")
+        self.assertTrue(claims["jti"])
         self.assertEqual(resp["Cache-Control"], "no-store")
+
+    def test_overlong_state_is_400(self):
+        resp = self.client.get("/sso/authorize", {
+            "app": "vigil",
+            "redirect_uri": "https://vigil.example.com/accounts/civil/callback",
+            "state": "x" * 513,
+        })
+        self.assertEqual(resp.status_code, 400)
+        self.assertNotIn("Location", resp.headers)
+
+    def test_state_of_512_is_fine(self):
+        resp = self.client.get("/sso/authorize", {
+            "app": "vigil",
+            "redirect_uri": "https://vigil.example.com/accounts/civil/callback",
+            "state": "x" * 512,
+        })
+        self.assertEqual(resp.status_code, 302)
 
     def test_unknown_app_is_400(self):
         resp = self.client.get("/sso/authorize", {
