@@ -10,6 +10,11 @@ Token shape (EdDSA/Ed25519, 60-second expiry for SSO handoff):
       "email": "...",
       "name": "...",
       "orgs": [{"id": "...", "slug": "..."}],
+      "state": "...",               # value the app passed to /sso/authorize;
+                                    # apps compare it with the state they
+                                    # stored for this browser
+      "jti": "...",                 # unique per token; apps record it to
+                                    # refuse a second use
       "iat": ..., "exp": ...
     }
 
@@ -22,6 +27,7 @@ runs its own Django session as usual.
 
 from __future__ import annotations
 
+import secrets
 import time
 
 import jwt
@@ -32,7 +38,7 @@ ISSUER = "civil"
 SSO_TOKEN_TTL_SECONDS = 60
 
 
-def issue_sso_token(user: User, app_slug: str) -> str:
+def issue_sso_token(user: User, app_slug: str, state: str = "") -> str:
     now = int(time.time())
     claims = {
         "iss": ISSUER,
@@ -45,6 +51,8 @@ def issue_sso_token(user: User, app_slug: str) -> str:
             {"id": str(m.org.id), "slug": m.org.slug}
             for m in user.memberships.select_related("org")
         ],
+        "state": state,
+        "jti": secrets.token_urlsafe(16),
         "iat": now,
         "exp": now + SSO_TOKEN_TTL_SECONDS,
     }

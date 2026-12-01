@@ -73,7 +73,10 @@ def authorize(request):
             "redirect_uri is not under this app's registered redirect base"
         )
 
-    token = issue_sso_token(request.user, app.slug)
+    if len(state) > 512:
+        return HttpResponseBadRequest("state is too long")
+
+    token = issue_sso_token(request.user, app.slug, state)
     sep = "&" if "?" in redirect_uri else "?"
     query = urlencode({"token": token, "state": state})
     from django.shortcuts import redirect
