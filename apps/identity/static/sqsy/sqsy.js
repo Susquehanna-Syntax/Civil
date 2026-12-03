@@ -1,7 +1,7 @@
 /* SQSY themes and the sidebar, as in Jackil and Vigil. The saved theme is
    applied before first paint by the inline script in base.html. */
-const THEMES = ['dark', 'light', 'river', 'ink'];
-const THEME_LABELS = { dark: 'Dark', light: 'Paper', river: 'River', ink: 'Ink' };
+const THEMES = ['dark', 'classic', 'light', 'river', 'ink'];
+const THEME_LABELS = { dark: 'Dark', classic: 'Light', light: 'Paper', river: 'River', ink: 'Ink' };
 
 function setTheme(mode) {
   if (!THEMES.includes(mode)) mode = 'dark';
