@@ -28,10 +28,8 @@ SSO_SIGNATURE_CONTEXT = b"civil-sso-v1"
 
 @lru_cache(maxsize=4)
 def _derive(private_pem: str):
-    # Keyed on the signing record's private PEM so a rotated key derives a new
-    # PQ key. invalidate_caches() forces re-derivation — tests rotate the
-    # record within one process and the auto-generated PEM is long enough
-    # that LRU eviction alone cannot cover it.
+    # Keyed on the signing record's private PEM, so a rotated key derives a
+    # new PQ key on its first use.
     ed25519 = serialization.load_pem_private_key(private_pem.encode(), password=None)
     seed = HKDF(
         algorithm=hashes.SHA256(),
@@ -40,11 +38,6 @@ def _derive(private_pem: str):
         info=KEY_DERIVATION_LABEL,
     ).derive(ed25519.private_bytes_raw())
     return MLDSA65PrivateKey.from_seed_bytes(seed)
-
-
-def invalidate_caches() -> None:
-    """Drop the cached PQ key. Call after rotating SigningKeyRecord."""
-    _derive.cache_clear()
 
 
 def pq_key():

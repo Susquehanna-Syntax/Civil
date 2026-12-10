@@ -7,7 +7,7 @@ from cryptography.exceptions import InvalidSignature
 from django.test import TestCase
 
 from .models import Org, OrgMembership, RegisteredApp, SigningKeyRecord, User
-from .pq import invalidate_caches, sign_token_pq, token_signing_input
+from .pq import sign_token_pq, token_signing_input
 from .tokens import issue_sso_token, verify_token
 
 
@@ -155,9 +155,6 @@ class PQTokenTests(TestCase):
             redirect_base="https://vigil.example.com/accounts/civil/callback",
         )
         self.client.force_login(self.user)
-        # The signing key differs per test database (generated PEM); clearing
-        # the PQ cache keeps this class independent of execution order.
-        invalidate_caches()
 
     @staticmethod
     def _public_key_from_b64(raw_b64: str):
@@ -177,7 +174,6 @@ class PQTokenTests(TestCase):
     def test_pq_key_changes_when_signing_key_changes(self):
         before = self.client.get("/api/v1/pubkey/").json()["pq_public_key"]
         SigningKeyRecord.objects.all().delete()
-        invalidate_caches()  # a rotation must not serve the old PQ key
         after = self.client.get("/api/v1/pubkey/").json()["pq_public_key"]
         self.assertNotEqual(before, after)
         self.assertEqual(len(base64.b64decode(after)), 1952)
