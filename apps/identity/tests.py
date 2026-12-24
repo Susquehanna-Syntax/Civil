@@ -1,10 +1,13 @@
+import base64
 import time
 from urllib.parse import parse_qs, urlparse
 
 import jwt as pyjwt
+from cryptography.exceptions import InvalidSignature
 from django.test import TestCase
 
 from .models import Org, OrgMembership, RegisteredApp, SigningKeyRecord, User
+from .pq import sign_token_pq, token_signing_input
 from .tokens import issue_sso_token, verify_token
 
 
@@ -30,6 +33,19 @@ class TokenTests(TestCase):
         self.assertEqual(claims["aud"], "vigil")
         self.assertEqual(claims["iss"], "civil")
         self.assertEqual(claims["orgs"][0]["slug"], "acme")
+
+    def test_state_defaults_to_empty(self):
+        claims = verify_token(issue_sso_token(self.user, "vigil"), "vigil")
+        self.assertEqual(claims["state"], "")
+
+    def test_token_carries_state_and_unique_jti(self):
+        first = verify_token(issue_sso_token(self.user, "vigil", "s1"), "vigil")
+        second = verify_token(issue_sso_token(self.user, "vigil", "s1"), "vigil")
+        self.assertEqual(first["state"], "s1")
+        self.assertEqual(second["state"], "s1")
+        self.assertTrue(first["jti"])
+        self.assertTrue(second["jti"])
+        self.assertNotEqual(first["jti"], second["jti"])
 
     def test_wrong_audience_rejected(self):
         token = issue_sso_token(self.user, "vigil")
@@ -71,7 +87,26 @@ class SsoAuthorizeTests(TestCase):
         self.assertEqual(q["state"], ["abc123"])
         claims = verify_token(q["token"][0], "vigil")
         self.assertEqual(claims["sub"], str(self.user.id))
+        self.assertEqual(claims["state"], "abc123")
+        self.assertTrue(claims["jti"])
         self.assertEqual(resp["Cache-Control"], "no-store")
+
+    def test_overlong_state_is_400(self):
+        resp = self.client.get("/sso/authorize", {
+            "app": "vigil",
+            "redirect_uri": "https://vigil.example.com/accounts/civil/callback",
+            "state": "x" * 513,
+        })
+        self.assertEqual(resp.status_code, 400)
+        self.assertNotIn("Location", resp.headers)
+
+    def test_state_of_512_is_fine(self):
+        resp = self.client.get("/sso/authorize", {
+            "app": "vigil",
+            "redirect_uri": "https://vigil.example.com/accounts/civil/callback",
+            "state": "x" * 512,
+        })
+        self.assertEqual(resp.status_code, 302)
 
     def test_unknown_app_is_400(self):
         resp = self.client.get("/sso/authorize", {
@@ -106,6 +141,96 @@ class SsoAuthorizeTests(TestCase):
             "redirect_uri": "https://vigil.example.com/accounts/civil/callback"})
         self.assertEqual(resp.status_code, 302)
         self.assertIn("/login/", resp["Location"])
+
+
+class PQTokenTests(TestCase):
+    """Hybrid ML-DSA-65 signature alongside the unchanged EdDSA JWT."""
+
+    def setUp(self):
+        self.org = Org.objects.create(name="Acme", slug="acme")
+        self.user = User.objects.create_user(username="ada", password="pw")
+        OrgMembership.objects.create(user=self.user, org=self.org)
+        RegisteredApp.objects.create(
+            slug="vigil", name="Vigil",
+            redirect_base="https://vigil.example.com/accounts/civil/callback",
+        )
+        self.client.force_login(self.user)
+
+    @staticmethod
+    def _public_key_from_b64(raw_b64: str):
+        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+
+        return MLDSA65PublicKey.from_public_bytes(base64.b64decode(raw_b64))
+
+    def test_pubkey_publishes_stable_pq_key(self):
+        resp = self.client.get("/api/v1/pubkey/")
+        body = resp.json()
+        self.assertEqual(body["pq_algorithm"], "ML-DSA-65")
+        decoded = base64.b64decode(body["pq_public_key"])
+        self.assertEqual(len(decoded), 1952)
+        again = self.client.get("/api/v1/pubkey/").json()["pq_public_key"]
+        self.assertEqual(again, body["pq_public_key"])
+
+    def test_pq_key_changes_when_signing_key_changes(self):
+        before = self.client.get("/api/v1/pubkey/").json()["pq_public_key"]
+        SigningKeyRecord.objects.all().delete()
+        after = self.client.get("/api/v1/pubkey/").json()["pq_public_key"]
+        self.assertNotEqual(before, after)
+        self.assertEqual(len(base64.b64decode(after)), 1952)
+
+    def test_authorize_redirect_pq_verifies_with_published_key(self):
+        resp = self.client.get("/sso/authorize", {
+            "app": "vigil",
+            "redirect_uri": "https://vigil.example.com/accounts/civil/callback",
+            "state": "abc123",
+        })
+        self.assertEqual(resp.status_code, 302)
+        q = parse_qs(urlparse(resp["Location"]).query)
+        token, pq_sig = q["token"][0], q["pq"][0]
+        # Raw ML-DSA-65 signature; base64url is padded only on decode here.
+        self.assertEqual(
+            len(base64.urlsafe_b64decode(pq_sig + "=" * (-len(pq_sig) % 4))), 3309
+        )
+
+        published = self.client.get("/api/v1/pubkey/").json()["pq_public_key"]
+        pub = self._public_key_from_b64(published)
+        signing_input = token.rsplit(".", 1)[0].encode("ascii")
+        signature = base64.urlsafe_b64decode(pq_sig + "=" * (-len(pq_sig) % 4))
+        self.assertNotIn("=", pq_sig)
+        pub.verify(signature, signing_input, context=b"civil-sso-v1")
+
+    def test_pq_signature_fails_under_a_different_context(self):
+        token = issue_sso_token(self.user, "vigil", "abc123")
+        pq_sig = sign_token_pq(token)
+        pub = self._public_key_from_b64(
+            self.client.get("/api/v1/pubkey/").json()["pq_public_key"]
+        )
+        signing_input = token.rsplit(".", 1)[0].encode("ascii")
+        signature = base64.urlsafe_b64decode(pq_sig + "=" * (-len(pq_sig) % 4))
+        with self.assertRaises(InvalidSignature):
+            pub.verify(signature, signing_input, context=b"other-context")
+
+    def test_token_is_unchanged_by_the_pq_signature(self):
+        token = issue_sso_token(self.user, "vigil", "abc123")
+        # The JWT is byte-for-byte what it was: still a plain EdDSA signature
+        # over header.payload, verified by the unmodified check apps do.
+        signing_input = token.rsplit(".", 1)[0]
+        claims = verify_token(token, "vigil")
+        self.assertEqual(claims["sub"], str(self.user.id))
+        self.assertEqual(signing_input.encode("ascii"), token_signing_input(token))
+
+    def test_redirect_url_stays_under_8kib(self):
+        resp = self.client.get("/sso/authorize", {
+            "app": "vigil",
+            "redirect_uri": "https://vigil.example.com/accounts/civil/callback",
+            "state": "x" * 512,
+        })
+        self.assertEqual(resp.status_code, 302)
+        self.assertLess(len(resp["Location"]), 8192)
+        # The unchanged JWT is still there and still verifies as plain EdDSA.
+        q = parse_qs(urlparse(resp["Location"]).query)
+        claims = verify_token(q["token"][0], "vigil")
+        self.assertEqual(claims["state"], "x" * 512)
 
 
 class EndpointTests(TestCase):

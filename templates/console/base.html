@@ -8,7 +8,7 @@
     (function () {
       try {
         var t = localStorage.getItem('sqsy-theme') || 'dark';
-        if (['dark', 'light', 'river', 'ink'].indexOf(t) < 0) t = 'dark';
+        if (['dark', 'classic', 'light', 'river', 'ink'].indexOf(t) < 0) t = 'dark';
         document.documentElement.setAttribute('data-theme', t);
         if (localStorage.getItem('sqsy-sidebar') === 'expanded') {
           document.documentElement.setAttribute('data-sidebar', 'expanded');

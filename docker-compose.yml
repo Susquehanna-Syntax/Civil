@@ -4,7 +4,7 @@
 services:
   civil:
     build: .
-    image: sqsy/civil:2026.1.0
+    image: sqsy/civil:2027.1.0
     ports:
       - "8100:8000"
     environment:

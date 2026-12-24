@@ -12,6 +12,7 @@ from django.http import HttpResponseBadRequest, JsonResponse
 from django.views.decorators.http import require_GET
 
 from .models import RegisteredApp, SigningKeyRecord
+from .pq import pq_public_b64, sign_token_pq
 from .tokens import issue_sso_token
 
 
@@ -22,6 +23,8 @@ def pubkey(request):
         "issuer": "civil",
         "algorithm": "EdDSA",
         "public_key_pem": SigningKeyRecord.get().public_pem,
+        "pq_algorithm": "ML-DSA-65",
+        "pq_public_key": pq_public_b64(),
     })
 
 
@@ -73,9 +76,12 @@ def authorize(request):
             "redirect_uri is not under this app's registered redirect base"
         )
 
-    token = issue_sso_token(request.user, app.slug)
+    if len(state) > 512:
+        return HttpResponseBadRequest("state is too long")
+
+    token = issue_sso_token(request.user, app.slug, state)
     sep = "&" if "?" in redirect_uri else "?"
-    query = urlencode({"token": token, "state": state})
+    query = urlencode({"token": token, "state": state, "pq": sign_token_pq(token)})
     from django.shortcuts import redirect
     response = redirect(f"{redirect_uri}{sep}{query}")
     # The token is single-use and 60s-lived, but still: no caches, anywhere.
